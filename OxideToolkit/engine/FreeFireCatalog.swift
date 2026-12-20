@@ -121,7 +121,7 @@ struct PatchProduct: Identifiable, Equatable {
 enum FreeFireCatalog {
     static let products: [PatchProduct] = [
         PatchProduct(
-            id: OxideRecoilPatch.productID,
+            id: OxideRecoilPatch.noRecoil.productID,
             titleKey: "oxide.noRecoil",
             subtitleKey: "oxide.noRecoil.subtitle",
             category: .aimbot,
@@ -129,6 +129,18 @@ enum FreeFireCatalog {
             slot: .fps,
             packageNames: ["no_recoil"],
             badge: "NEW",
+            noteKey: nil,
+            stealth: true
+        ),
+        PatchProduct(
+            id: OxideRecoilPatch.aimAssist.productID,
+            titleKey: "oxide.aimAssist",
+            subtitleKey: "oxide.aimAssist.subtitle",
+            category: .aimbot,
+            tab: .avatar,
+            slot: .fps,
+            packageNames: ["aim_assist"],
+            badge: "AIM",
             noteKey: nil,
             stealth: true
         )

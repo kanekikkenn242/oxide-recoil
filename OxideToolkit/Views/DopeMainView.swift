@@ -1,16 +1,13 @@
 import SwiftUI
 
-/// Main screen for Oxide: Survival Island. Two cards: Start Pairing (the iOS
-/// 27 remote-pairing host) and the No Recoil toggle that patches the weapon
-/// config bundle through the same pairing tunnel / container route.
+/// Main screen for Oxide: Survival Island. Start Pairing (the iOS 27
+/// remote-pairing host) plus one toggle per bundle patch (No Recoil, Aim
+/// Assist), all applied through the same pairing tunnel / container route.
 struct DopeMainView: View {
     @EnvironmentObject private var state: AppState
     @EnvironmentObject private var patches: PatchController
     @EnvironmentObject private var pairing: PairingController
-
-    private var product: PatchProduct? {
-        FreeFireCatalog.product(id: OxideRecoilPatch.productID)
-    }
+    @Environment(\.t) private var t
 
     var body: some View {
         ZStack {
@@ -20,7 +17,7 @@ struct DopeMainView: View {
                 VStack(spacing: 16) {
                     header
                     pairingCard
-                    if let product {
+                    ForEach(FreeFireCatalog.products) { product in
                         patchCard(product)
                     }
                     LogConsole()
@@ -147,9 +144,9 @@ struct DopeMainView: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("No Recoil")
+                    Text(t(product.titleKey))
                         .font(.system(size: 16, weight: .bold))
-                    Text("Sets weapon recoil values to zero in Oxide: Survival Island.")
+                    Text(t(product.subtitleKey))
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -206,7 +203,7 @@ struct DopeMainView: View {
 
     private func statusText(_ status: PatchProductStatus) -> String {
         switch status {
-        case .loaded: return "Loaded — recoil is off"
+        case .loaded: return "Loaded — active"
         case .notLoaded: return "Not loaded"
         case .partial: return "Partial"
         case .packageMissing: return "Package missing"

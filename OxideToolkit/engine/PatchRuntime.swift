@@ -18,6 +18,31 @@ enum PatchRuntime {
         allowKernel: Bool,
         _ body: (PatchFileSystem) throws -> T
     ) throws -> T {
+        // On iOS 27 the local MCM / worse_query route is closed for a
+        // free-signed build, and its container scan walks hundreds of app
+        // containers before giving up. When a pairing file is installed, use
+        // the pairing tunnel first and only fall back to the local route when
+        // the tunnel cannot connect.
+        if let pairingPath = PairingController.pairingFilePath(),
+           let tunnel = try? AirliftTunnel() {
+            var connected = false
+            do {
+                log("patch: connecting pairing tunnel for \(target.bundleID)", level: .info)
+                try tunnel.connect(pairingPath: pairingPath)
+                log("patch: tunnel connected — vending \(target.bundleID)", level: .success)
+                try tunnel.vendContainer(bundleID: target.bundleID)
+                connected = true
+            } catch {
+                log("patch: pairing tunnel unavailable — \(error.localizedDescription)", level: .warning)
+                tunnel.close()
+            }
+            if connected {
+                defer { tunnel.close() }
+                log("patch: backend = pairing/AFC", level: .success)
+                return try body(AirliftPatchFileSystem(tunnel: tunnel))
+            }
+        }
+
         if let root = accessibleLocalRoot(bundleID: target.bundleID) {
             let bundle = ContainerStore.resolveApplicationBundlePath(bundleID: target.bundleID)
             ContainerStore.logDataContainerLayout(root)
@@ -178,11 +203,14 @@ enum PatchRuntime {
     }
 
     static func backendDescription(target: PatchTarget) -> String {
-        if accessibleLocalRoot(bundleID: target.bundleID) != nil {
-            return "kernel/MCM"
-        }
+        // Do not call accessibleLocalRoot here: on iOS 27 it triggers the full
+        // worse_query container scan on every status refresh. The pairing file
+        // is the cheap, correct answer once it exists.
         if PairingController.pairingFilePath() != nil {
             return "pairing/AFC"
+        }
+        if accessibleLocalRoot(bundleID: target.bundleID) != nil {
+            return "kernel/MCM"
         }
         return "not available"
     }

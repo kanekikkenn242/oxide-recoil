@@ -67,6 +67,8 @@ enum L10n {
     private static let en: [String: String] = [
         "oxide.noRecoil": "No Recoil",
         "oxide.noRecoil.subtitle": "Zero weapon recoil in Oxide: Survival Island",
+        "oxide.aimAssist": "Aim Assist (Aimbot / Aim FOV)",
+        "oxide.aimAssist.subtitle": "Stronger aim assist with wide FOV that pulls the aim to the body",
         "common.next": "Next",
         "common.back": "Back",
         "common.finish": "Finish",

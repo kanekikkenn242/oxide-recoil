@@ -42,7 +42,11 @@ final class PatchController: ObservableObject {
                 ) { fileSystem -> ([String: PatchProductStatus], String) in
                     var map: [String: PatchProductStatus] = [:]
                     for product in products where FreeFireCatalog.hasPackage(for: product) {
+                        guard let descriptor = OxideRecoilPatch.descriptor(for: product.id) else {
+                            continue
+                        }
                         map[product.id] = OxideRecoilPatch.status(
+                            descriptor,
                             bundleID: target.bundleID,
                             fileSystem: fileSystem
                         )
@@ -88,21 +92,26 @@ final class PatchController: ObservableObject {
 
         Task.detached(priority: .userInitiated) {
             do {
+                guard let descriptor = OxideRecoilPatch.descriptor(for: productID) else {
+                    throw PatchServiceError.packageMissing(productID)
+                }
                 let backendName = try PatchRuntime.withFileSystem(
                     target: target,
                     allowKernel: allowKernel
                 ) { fileSystem -> String in
                     if enabled {
                         let result = try OxideRecoilPatch.apply(
+                            descriptor,
                             bundleID: bundleID,
                             fileSystem: fileSystem
                         )
                         log(
-                            "ui: no recoil applied through \(result.backend) — \(result.paths.count) file(s)",
+                            "ui: \(productID) applied through \(result.backend) — \(result.paths.count) file(s)",
                             level: .success
                         )
                     } else {
                         let restored = try OxideRecoilPatch.restore(
+                            descriptor,
                             bundleID: bundleID,
                             fileSystem: fileSystem
                         )
@@ -140,6 +149,7 @@ final class PatchController: ObservableObject {
         busyProductID = "export.bundle"
         lastError = nil
         exportNote = nil
+        let descriptor = OxideRecoilPatch.noRecoil
 
         Task.detached(priority: .userInitiated) {
             do {
@@ -148,11 +158,12 @@ final class PatchController: ObservableObject {
                     allowKernel: false
                 ) { fileSystem -> [String] in
                     let targets = try OxideRecoilPatch.existingTargets(
+                        descriptor,
                         bundleID: target.bundleID,
                         fileSystem: fileSystem
                     )
                     guard let first = targets.first else {
-                        throw PatchServiceError.targetMissing(OxideRecoilPatch.bundleFileName)
+                        throw PatchServiceError.targetMissing(descriptor.fileName)
                     }
                     let data = try fileSystem.read(first)
                     let directory = FileManager.default
