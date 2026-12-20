@@ -502,9 +502,11 @@ final class PairingController: ObservableObject {
                 defer { tunnel.close() }
                 log("pairing: TLS-PSK handshake ok", level: .success)
 
-                // Proven end-to-end only when a container can be vended.
-                try tunnel.vendContainer(bundleID: FreeFireGame.freeFire.rawValue)
-                log("pairing: AFC container vended", level: .success)
+                // Proven end-to-end only when a container can be vended. A
+                // renamed copy of the game has another bundle id.
+                let gameID = OxideGameLocator.resolvedBundleID()
+                try tunnel.vendContainer(bundleID: gameID)
+                log("pairing: AFC container vended for \(gameID)", level: .success)
 
                 // The container path from InstallationProxy seeds the free
                 // worse_query escape; it is optional.
@@ -512,7 +514,7 @@ final class PairingController: ObservableObject {
                     log("pairing: AFC container \(container)", level: .success)
                     ContainerStore.noteContainerPath(
                         container,
-                        bundleID: FreeFireGame.freeFire.rawValue
+                        bundleID: gameID
                     )
                 }
 
@@ -768,7 +770,7 @@ private func airlift_find_container(pairingPath: String) -> String? {
     let code = pairingPath.withCString { path in
         al_find_app_container(
             path,
-            FreeFireGame.freeFire.rawValue,
+            OxideGameLocator.resolvedBundleID(),
             nil,
             nil,
             &container,

@@ -34,6 +34,7 @@ final class PatchController: ObservableObject {
                 resolved[product.id] = .packageMissing
             }
 
+            let bundleID = target.effectiveBundleID
             var backendName = PatchRuntime.backendDescription(target: target)
             do {
                 let outcome = try PatchRuntime.withFileSystem(
@@ -47,7 +48,7 @@ final class PatchController: ObservableObject {
                         }
                         map[product.id] = OxideRecoilPatch.status(
                             descriptor,
-                            bundleID: target.bundleID,
+                            bundleID: bundleID,
                             fileSystem: fileSystem
                         )
                     }
@@ -85,7 +86,7 @@ final class PatchController: ObservableObject {
         busyAction = enabled ? "apply" : "restore"
         lastError = nil
 
-        let bundleID = target.bundleID
+        let bundleID = target.effectiveBundleID
         let productID = product.id
 
         log("ui: \(enabled ? "apply" : "restore") \(productID) on \(bundleID)", level: .info)
@@ -159,7 +160,7 @@ final class PatchController: ObservableObject {
                 ) { fileSystem -> [String] in
                     let targets = try OxideRecoilPatch.existingTargets(
                         descriptor,
-                        bundleID: target.bundleID,
+                        bundleID: target.effectiveBundleID,
                         fileSystem: fileSystem
                     )
                     guard let first = targets.first else {

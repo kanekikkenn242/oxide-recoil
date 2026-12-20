@@ -18,6 +18,9 @@ enum PatchRuntime {
         allowKernel: Bool,
         _ body: (PatchFileSystem) throws -> T
     ) throws -> T {
+        // A renamed or re-signed copy of the game has another bundle id;
+        // resolve it before any lookup runs.
+        let target = target.resolvedForPatching
         // On iOS 27 the local MCM / worse_query route is closed for a
         // free-signed build, and its container scan walks hundreds of app
         // containers before giving up. When a pairing file is installed, use
@@ -218,6 +221,7 @@ enum PatchRuntime {
     }
 
     static func backendDescription(target: PatchTarget) -> String {
+        let target = target.resolvedForPatching
         // Do not call accessibleLocalRoot here: on iOS 27 it triggers the full
         // worse_query container scan on every status refresh. The pairing file
         // is the cheap, correct answer once it exists.

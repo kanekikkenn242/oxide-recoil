@@ -90,7 +90,7 @@ enum ContainerStore {
         if let cached = UserDefaults.standard.string(forKey: bundleCachePrefix + bundleID),
            cached.hasPrefix(appBundleRoot + "/"),
            activateSandboxAccess(to: cached),
-           bundleIdentifier(atBundlePath: cached) == bundleID {
+           bundleMatches(atBundlePath: cached, bundleID: bundleID) {
             return cached
         }
 
@@ -415,9 +415,9 @@ enum ContainerStore {
             if activating {
                 _ = activateSandboxAccess(to: candidate)
             }
-            guard let identifier = bundleIdentifier(atBundlePath: candidate) else { continue }
+            guard let plist = bundlePlist(atBundlePath: candidate) else { continue }
             anyReadable = true
-            guard identifier == bundleID else { continue }
+            guard bundleMatches(plist: plist, bundleID: bundleID) else { continue }
             let activated = activateSandboxAccess(to: candidate)
             guard activated
                 || (try? FileManager.default.contentsOfDirectory(atPath: candidate)) != nil else {
@@ -428,7 +428,7 @@ enum ContainerStore {
         return nil
     }
 
-    private static func bundleIdentifier(atBundlePath path: String) -> String? {
+    private static func bundlePlist(atBundlePath path: String) -> [String: Any]? {
         let plistPath = (path as NSString).appendingPathComponent("Info.plist")
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: plistPath)),
               let plist = try? PropertyListSerialization.propertyList(
@@ -438,7 +438,33 @@ enum ContainerStore {
               ) as? [String: Any] else {
             return nil
         }
-        return plist["CFBundleIdentifier"] as? String
+        return plist
+    }
+
+    /// Matches the `.app` to the requested bundle id. A renamed or re-signed
+    /// copy of Oxide is also accepted by its id or by its display name.
+    private static func bundleMatches(plist: [String: Any], bundleID: String) -> Bool {
+        if let identifier = plist["CFBundleIdentifier"] as? String {
+            if OxideGameLocator.matches(identifier: identifier, target: bundleID) {
+                return true
+            }
+            if OxideGameLocator.isOwnIdentifier(identifier) {
+                return false
+            }
+        }
+        guard OxideGameLocator.isGameTarget(bundleID) else { return false }
+        for key in ["CFBundleDisplayName", "CFBundleName", "CFBundleExecutable"] {
+            if let value = plist[key] as? String,
+               OxideGameLocator.matches(name: value, target: bundleID) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func bundleMatches(atBundlePath path: String, bundleID: String) -> Bool {
+        guard let plist = bundlePlist(atBundlePath: path) else { return false }
+        return bundleMatches(plist: plist, bundleID: bundleID)
     }
 
     /// Grants this process a read-write sandbox extension for an absolute
@@ -799,17 +825,27 @@ enum ContainerStore {
     /// Metadata first, then the container xattr, then files the game itself
     /// writes, so a wrong container is never patched.
     private static func containerBelongsTo(_ path: String, bundleID: String) -> Bool {
-        if let metadata = readContainerMetadata(containerPath: path),
-           metadata.bundleID == bundleID {
-            return true
+        if let metadata = readContainerMetadata(containerPath: path) {
+            if OxideGameLocator.matches(identifier: metadata.bundleID, target: bundleID) {
+                return true
+            }
+            // A renamed copy of the game keeps its display name.
+            if OxideGameLocator.matches(name: metadata.displayName, target: bundleID),
+               !OxideGameLocator.isOwnIdentifier(metadata.bundleID) {
+                return true
+            }
+            // A readable record that names another app is trusted: other
+            // Unity games share the same folder layout, so files are never
+            // used to override it.
+            return false
         }
         // The metadata keys have moved between iOS releases, so the record is
         // also searched as raw bytes before the container is written off.
         if metadataRecordContains(path, bundleID: bundleID) {
             return true
         }
-        if MCMContainerIdentifierForPath(path) == bundleID {
-            return true
+        if let identifier = MCMContainerIdentifierForPath(path) {
+            return OxideGameLocator.matches(identifier: identifier, target: bundleID)
         }
         let markers = [
             "Library/Preferences/\(bundleID).plist",
@@ -822,6 +858,13 @@ enum ContainerStore {
                 atPath: (path as NSString).appendingPathComponent($0)
             )
         }) {
+            return true
+        }
+        // The record of this container cannot be read: identify the game by
+        // the files only it writes.
+        if OxideGameLocator.isGameTarget(bundleID),
+           OxideGameLocator.hasGameMarkers(containerPath: path) {
+            log("patch: worse_query matched \(bundleID) at \(path) by game files", level: .warning)
             return true
         }
         // Containers whose metadata was never readable were named from their
@@ -852,11 +895,14 @@ enum ContainerStore {
             guard UUID(uuidString: (directory as NSString).lastPathComponent) != nil else {
                 continue
             }
-            guard let metadata = readContainerMetadata(containerPath: directory) else {
+            guard             let metadata = readContainerMetadata(containerPath: directory) else {
                 unreadable.append(directory)
                 continue
             }
-            guard metadata.bundleID == bundleID else { continue }
+            guard OxideGameLocator.matches(identifier: metadata.bundleID, target: bundleID)
+                || (OxideGameLocator.matches(name: metadata.displayName, target: bundleID)
+                    && !OxideGameLocator.isOwnIdentifier(metadata.bundleID))
+            else { continue }
             let canonical = PatchPath.canonicalContainerPath(directory)
             guard isApplicationContainerPath(canonical) else { continue }
             noteContainerPath(canonical, bundleID: bundleID)
@@ -872,7 +918,9 @@ enum ContainerStore {
         for directory in unreadable.prefix(budget) {
             guard activateTraversalGrant(to: directory),
                   let metadata = readContainerMetadata(containerPath: directory),
-                  metadata.bundleID == bundleID else {
+                  OxideGameLocator.matches(identifier: metadata.bundleID, target: bundleID)
+                      || (OxideGameLocator.matches(name: metadata.displayName, target: bundleID)
+                          && !OxideGameLocator.isOwnIdentifier(metadata.bundleID)) else {
                 continue
             }
             let canonical = PatchPath.canonicalContainerPath(directory)
