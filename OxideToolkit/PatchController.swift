@@ -86,18 +86,23 @@ final class PatchController: ObservableObject {
         busyAction = enabled ? "apply" : "restore"
         lastError = nil
 
-        let bundleID = target.effectiveBundleID
         let productID = product.id
-
-        log("ui: \(enabled ? "apply" : "restore") \(productID) on \(bundleID)", level: .info)
 
         Task.detached(priority: .userInitiated) {
             do {
                 guard let descriptor = OxideRecoilPatch.descriptor(for: productID) else {
                     throw PatchServiceError.packageMissing(productID)
                 }
+                // Find the game container off the main thread: a renamed copy
+                // is located by scanning every app container.
+                let resolvedTarget = target.resolvedForPatching
+                let bundleID = resolvedTarget.bundleID
+                log(
+                    "ui: \(enabled ? "apply" : "restore") \(productID) on \(bundleID)",
+                    level: .info
+                )
                 let backendName = try PatchRuntime.withFileSystem(
-                    target: target,
+                    target: resolvedTarget,
                     allowKernel: allowKernel
                 ) { fileSystem -> String in
                     if enabled {

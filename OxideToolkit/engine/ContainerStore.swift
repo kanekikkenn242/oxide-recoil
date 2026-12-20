@@ -638,10 +638,15 @@ enum ContainerStore {
         // app containers far above any fixed cap (the group container alone is
         // at 16M+ on 27.x), so the window around the group container's inode is
         // walked first and the full range still ends past it.
-        var candidates = scanCandidates(group: group)
+        // The filesystem walk (bad_query_list) lists every UUID under the data
+        // root, including containers whose metadata the app cannot read. The
+        // inode window below is only a fallback: it resolves just the handful
+        // of containers that already hold a sandbox token, so it missed the
+        // game when LaunchServices returned nothing.
+        var candidates = enumerateDirectories(path: appDataRoot)
             .filter { isApplicationContainerPath($0) }
         if candidates.isEmpty {
-            candidates = enumerateDirectories(path: appDataRoot)
+            candidates = scanCandidates(group: group)
                 .filter { isApplicationContainerPath($0) }
         }
         guard !candidates.isEmpty else {
@@ -695,7 +700,11 @@ enum ContainerStore {
 
             if containerBelongsTo(candidate, bundleID: bundleID) {
                 rememberEscapeContainer(candidate, bundleID: bundleID)
-                log("patch: worse_query matched \(bundleID) at \(candidate)", level: .success)
+                let identifier = containerIdentifierHint(candidate) ?? bundleID
+                log(
+                    "patch: worse_query matched \(bundleID) at \(candidate) (identifier \(identifier))",
+                    level: .success
+                )
                 return PatchPath.canonicalContainerPath(candidate)
             }
             MCMWorseQueryRelease(candidate)
@@ -719,6 +728,14 @@ enum ContainerStore {
         }
         log("patch: worse_query escaped but found no \(bundleID) container", level: .warning)
         return nil
+    }
+
+    /// Bundle id of the game container, found through the App Group escape
+    /// when LaunchServices and the container records name nothing. Returns
+    /// nil when the scan does not find a container for the game.
+    static func resolveGameContainerIdentifier(canonicalID: String) -> String? {
+        guard let path = resolveByAppGroupEscape(bundleID: canonicalID) else { return nil }
+        return containerIdentifierHint(path) ?? canonicalID
     }
 
     /// Remembers the data container the pairing tunnel reported for a bundle

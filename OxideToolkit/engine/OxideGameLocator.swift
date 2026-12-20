@@ -143,6 +143,14 @@ enum OxideGameLocator {
                 return remember(app.bundleID, app.displayName)
             }
         }
+        // Both catalogues are empty for a re-signed build. Find the game
+        // container through the App Group escape and read its real bundle id.
+        if let identifier = ContainerStore.resolveGameContainerIdentifier(
+            canonicalID: canonicalID
+        ), ContainerStore.isPlausibleBundleIdentifier(identifier),
+           !isOwnIdentifier(identifier) {
+            return remember(identifier, identifier)
+        }
         return nil
     }
 
