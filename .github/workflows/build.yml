@@ -1,0 +1,88 @@
+name: Build IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check Xcode
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build IPA (unsigned)
+        run: |
+          set +e
+          mkdir -p build
+          xcodebuild \
+            -project OxideToolkit.xcodeproj \
+            -scheme OxideToolkit \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            -archivePath build/OxideToolkit.xcarchive \
+            archive > build/xcodebuild.log 2>&1
+          status=$?
+          if [ $status -ne 0 ]; then
+            grep -aE "error:|fatal error:" build/xcodebuild.log > build/errors.txt
+            head -40 build/errors.txt | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            {
+              echo "### xcodebuild failed with exit code $status"
+              echo '```'
+              head -80 build/errors.txt
+              tail -120 build/xcodebuild.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            tail -60 build/xcodebuild.log
+          fi
+          exit $status
+
+      - name: Assemble Payload
+        run: |
+          mkdir -p build/Payload
+          cp -R build/OxideToolkit.xcarchive/Products/Applications/Oxide.app build/Payload/
+
+      - name: Ad-hoc sign with entitlements
+        run: |
+          codesign --force --sign - \
+            --entitlements OxideToolkit/Discord.entitlements \
+            build/Payload/Oxide.app
+          codesign -d --entitlements :- build/Payload/Oxide.app
+
+      - name: Package IPA
+        run: |
+          cd build
+          zip -r oxide.ipa Payload
+          rm -rf Payload
+
+      - name: Upload IPA artifact
+        id: upload
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: oxide-unsigned
+          path: build/oxide.ipa
+          retention-days: 30
+
+      - name: Retry IPA artifact upload
+        if: steps.upload.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: oxide-unsigned
+          path: build/oxide.ipa
+          retention-days: 30

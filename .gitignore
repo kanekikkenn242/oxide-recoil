@@ -1,0 +1,6 @@
+work/
+.freebuff/
+.DS_Store
+build/
+*.xcarchive
+DerivedData/
