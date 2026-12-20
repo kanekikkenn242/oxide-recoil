@@ -125,13 +125,13 @@ enum TunnelConnector {
     }
 }
 
-private final class RSDPortCollector: NSObject, NSNetServiceBrowserDelegate, NSNetServiceDelegate {
+private final class RSDPortCollector: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
     private var ports: [UInt16] = []
-    private var browser: NSNetServiceBrowser?
-    private var resolving: [NSNetService] = []
+    private var browser: NetServiceBrowser?
+    private var resolving: [NetService] = []
 
     func collect(timeout: TimeInterval) -> [UInt16] {
-        let browser = NSNetServiceBrowser()
+        let browser = NetServiceBrowser()
         browser.delegate = self
         self.browser = browser
         browser.searchForServices(ofType: "_remotepairing._tcp.", inDomain: "local.")
@@ -139,31 +139,33 @@ private final class RSDPortCollector: NSObject, NSNetServiceBrowserDelegate, NSN
         browser.stop()
         for service in resolving {
             service.stop()
+            service.remove(from: .current, forMode: .default)
             if service.port > 0 { append(UInt16(service.port)) }
         }
         return ports
     }
 
     func netServiceBrowser(
-        _ browser: NSNetServiceBrowser,
-        didFind service: NSNetService,
+        _ browser: NetServiceBrowser,
+        didFind service: NetService,
         moreComing: Bool
     ) {
         if service.port > 0 {
             append(UInt16(service.port))
         }
         service.delegate = self
+        service.schedule(in: .current, forMode: .default)
         resolving.append(service)
         service.resolve(withTimeout: 0.8)
     }
 
-    func netServiceDidResolveAddress(_ sender: NSNetService) {
+    func netServiceDidResolveAddress(_ sender: NetService) {
         if sender.port > 0 {
             append(UInt16(sender.port))
         }
     }
 
-    func netService(_ sender: NSNetService, didNotResolve errorDict: [String: NSNumber]) {
+    func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
         // The port from the browse record is already recorded.
     }
 
