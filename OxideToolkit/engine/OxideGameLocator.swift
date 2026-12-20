@@ -22,7 +22,7 @@ enum OxideGameLocator {
     static func isOwnIdentifier(_ identifier: String) -> Bool {
         let own = AppInfo.bundleID.lowercased()
         let lowered = identifier.lowercased()
-        return lowered == own || lowered.hasPrefix(own + ".")
+        return lowered == own
     }
 
     /// Bundle id of a re-signed or renamed copy of the game.
