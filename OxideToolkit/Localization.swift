@@ -69,6 +69,8 @@ enum L10n {
         "oxide.noRecoil.subtitle": "Zero weapon recoil in Oxide: Survival Island",
         "oxide.aimAssist": "Aim Assist (Aimbot / Aim FOV)",
         "oxide.aimAssist.subtitle": "Stronger aim assist with wide FOV that pulls the aim to the body",
+        "oxide.modMenu": "FLUCK Menu (ESP / Aimbot / Aim FOV)",
+        "oxide.modMenu.subtitle": "Injects the FLUCK-style mod menu into the game: ESP player, ESP chest, ESP loot, aimbot with Aim FOV, freecam",
         "common.next": "Next",
         "common.back": "Back",
         "common.finish": "Finish",

@@ -56,20 +56,33 @@ enum OxideRecoilPatch {
         filePrefix: "data-core-local"
     )
 
-    static let descriptors: [OxidePatchDescriptor] = [noRecoil, aimAssist]
+    static let menuProductID = "mod_menu"
+
+    /// Dylib menu (OxideCheat.dylib) injected into the game bundle. The game
+    /// must already load it (Installed from the modded OxideCheat IPA); this
+    /// product swaps the dylib for the build bundled with this app.
+    static let modMenu = OxidePatchDescriptor(
+        productID: menuProductID,
+        resourceName: "OxideCheat",
+        fileName: "OxideCheat.dylib",
+        filePrefix: "OxideCheat"
+    )
+
+    static let descriptors: [OxidePatchDescriptor] = [noRecoil, aimAssist, modMenu]
 
     static func descriptor(for productID: String) -> OxidePatchDescriptor? {
         descriptors.first { $0.productID == productID }
     }
 
     static func payload(_ descriptor: OxidePatchDescriptor) throws -> Data {
+        let ext = descriptor.fileName.lowercased().hasSuffix(".dylib") ? "dylib" : "bundle"
         guard let url = Bundle.main.url(
             forResource: descriptor.resourceName,
-            withExtension: "bundle"
+            withExtension: ext
         )
             ?? Bundle.main.url(
                 forResource: descriptor.resourceName,
-                withExtension: "bundle",
+                withExtension: ext,
                 subdirectory: "Patches"
             ) else {
             throw PatchServiceError.packageMissing(descriptor.resourceName)
@@ -158,11 +171,16 @@ enum OxideRecoilPatch {
         return result
     }
 
+    static let menuPath = "Frameworks/OxideCheat.dylib"
+
     static func apply(
         _ descriptor: OxidePatchDescriptor,
         bundleID: String,
         fileSystem: PatchFileSystem
     ) throws -> OxidePatchApplyResult {
+        if descriptor.productID == menuProductID {
+            return try applyMenu(descriptor, bundleID: bundleID, fileSystem: fileSystem)
+        }
         let patched = try payload(descriptor)
         let targets = try existingTargets(descriptor, bundleID: bundleID, fileSystem: fileSystem)
         guard !targets.isEmpty else {
@@ -209,6 +227,9 @@ enum OxideRecoilPatch {
         bundleID: String,
         fileSystem: PatchFileSystem
     ) throws -> [String] {
+        if descriptor.productID == menuProductID {
+            return try restoreMenu(descriptor, bundleID: bundleID, fileSystem: fileSystem)
+        }
         let patched = try? payload(descriptor)
         var paths = OxidePatchStore.load(productID: descriptor.productID, bundleID: bundleID)
         if paths.isEmpty {
@@ -245,6 +266,9 @@ enum OxideRecoilPatch {
         bundleID: String,
         fileSystem: PatchFileSystem
     ) -> PatchProductStatus {
+        if descriptor.productID == menuProductID {
+            return menuStatus(descriptor, bundleID: bundleID, fileSystem: fileSystem)
+        }
         guard let patched = try? payload(descriptor) else { return .packageMissing }
         guard let targets = try? existingTargets(
             descriptor,
@@ -257,6 +281,72 @@ enum OxideRecoilPatch {
             if let current = try? fileSystem.read(path), current == patched {
                 return .loaded
             }
+        }
+        return .notLoaded
+    }
+
+    // MARK: - FLUCK menu dylib
+
+    static func applyMenu(
+        _ descriptor: OxidePatchDescriptor,
+        bundleID: String,
+        fileSystem: PatchFileSystem
+    ) throws -> OxidePatchApplyResult {
+        let dylib = try payload(descriptor)
+        guard (try? fileSystem.exists(menuPath)) == true else {
+            throw PatchServiceError.targetMissing(
+                "\(menuPath) — install the modded OxideCheat IPA first so the game loads the menu"
+            )
+        }
+        let current = try? fileSystem.read(menuPath)
+        if current != dylib {
+            if let current, !BackupStore.hasBackup(bundleID: bundleID, relativePath: menuPath) {
+                try BackupStore.capture(current, bundleID: bundleID, relativePath: menuPath)
+            }
+            log("patch: injecting \(descriptor.fileName) (\(dylib.count) B) into \(menuPath)", level: .info)
+            try fileSystem.write(dylib, to: menuPath)
+            let readBack = try fileSystem.read(menuPath)
+            guard readBack == dylib else {
+                throw PatchServiceError.verificationFailed(menuPath)
+            }
+        }
+        OxidePatchStore.save([menuPath], productID: descriptor.productID, bundleID: bundleID)
+        return OxidePatchApplyResult(backend: fileSystem.backendName, paths: [menuPath])
+    }
+
+    @discardableResult
+    static func restoreMenu(
+        _ descriptor: OxidePatchDescriptor,
+        bundleID: String,
+        fileSystem: PatchFileSystem
+    ) throws -> [String] {
+        guard BackupStore.hasBackup(bundleID: bundleID, relativePath: menuPath) else {
+            OxidePatchStore.clear(productID: descriptor.productID, bundleID: bundleID)
+            return [menuPath]
+        }
+        let original = try BackupStore.read(bundleID: bundleID, relativePath: menuPath)
+        log("patch: restoring \(menuPath) [\(fileSystem.backendName)]")
+        try fileSystem.write(original, to: menuPath)
+        let readBack = try fileSystem.read(menuPath)
+        guard readBack == original else {
+            throw PatchServiceError.verificationFailed(menuPath)
+        }
+        OxidePatchStore.clear(productID: descriptor.productID, bundleID: bundleID)
+        log("patch: restored \(menuPath)", level: .success)
+        return [menuPath]
+    }
+
+    static func menuStatus(
+        _ descriptor: OxidePatchDescriptor,
+        bundleID: String,
+        fileSystem: PatchFileSystem
+    ) -> PatchProductStatus {
+        guard let dylib = try? payload(descriptor) else { return .packageMissing }
+        guard (try? fileSystem.exists(menuPath)) == true else {
+            return .unavailable("Modded game not installed (Frameworks/OxideCheat.dylib missing)")
+        }
+        if let current = try? fileSystem.read(menuPath), current == dylib {
+            return .loaded
         }
         return .notLoaded
     }

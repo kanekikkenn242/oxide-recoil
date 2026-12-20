@@ -143,6 +143,18 @@ enum FreeFireCatalog {
             badge: "AIM",
             noteKey: nil,
             stealth: true
+        ),
+        PatchProduct(
+            id: OxideRecoilPatch.menuProductID,
+            titleKey: "oxide.modMenu",
+            subtitleKey: "oxide.modMenu.subtitle",
+            category: .aimbot,
+            tab: .avatar,
+            slot: .fps,
+            packageNames: ["OxideCheat"],
+            badge: "MOD",
+            noteKey: nil,
+            stealth: true
         )
     ]
 
@@ -179,6 +191,16 @@ enum FreeFireCatalog {
             return bundled
         }
         if let bundled = Bundle.main.url(forResource: clean, withExtension: "bundle") {
+            return bundled
+        }
+        if let bundled = Bundle.main.url(forResource: clean, withExtension: "dylib") {
+            return bundled
+        }
+        if let bundled = Bundle.main.url(
+            forResource: clean,
+            withExtension: "dylib",
+            subdirectory: "Patches"
+        ) {
             return bundled
         }
         if let bundled = Bundle.main.url(
