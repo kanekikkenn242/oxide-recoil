@@ -33,8 +33,16 @@ enum PatchRuntime {
                 try tunnel.vendContainer(bundleID: target.bundleID)
                 connected = true
             } catch {
-                log("patch: pairing tunnel unavailable — \(error.localizedDescription)", level: .warning)
+                let detail = error.localizedDescription
+                let hint = (detail.contains("Connection refused") || detail.contains("os error 61"))
+                    ? " LocalDevVPN is not connected. Open LocalDevVPN, turn it on, then tap again."
+                    : ""
+                log("patch: pairing tunnel unavailable — \(detail).\(hint)", level: .warning)
                 tunnel.close()
+                // A pairing file is installed, so the local MCM route is
+                // closed on this iOS build; do not burn seconds on the
+                // hundreds-of-containers scan.
+                throw PatchServiceError.noAccess("Pairing tunnel unreachable: \(detail).\(hint)")
             }
             if connected {
                 defer { tunnel.close() }

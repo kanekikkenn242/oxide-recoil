@@ -528,13 +528,9 @@ enum ContainerStore {
         } else {
             handle = bad_query(&pathC, true, nil, false)
         }
-        guard handle >= 0 else {
-            log(
-                "patch: bad_query refused \(clean) via \(group ?? "systemgroup") -> \(handle)",
-                level: .info
-            )
-            return false
-        }
+        // Refusals are expected for every container during the scan; logging
+        // each one floods the console (hundreds of lines per attempt).
+        guard handle >= 0 else { return false }
         badQueryLock.lock()
         badQueryHandles.append(handle)
         badQueryLock.unlock()
@@ -786,7 +782,7 @@ enum ContainerStore {
         var escapeError: NSString?
         let activated = MCMWorseQueryActivate(path, group, &escapeError)
         if !activated, let escapeError {
-            log("patch: worse_query refused \(path) — \(escapeError)", level: .info)
+            log("patch: worse_query refused \(path) — \(escapeError)", level: .trace)
         }
         return activated
     }
@@ -843,7 +839,7 @@ enum ContainerStore {
         // Do not gate this on KernelExploit.hasSandboxAccess() — on iOS 26/27
         // that flag is false until the kernel exploit runs, while the free
         // App Group route is already usable.
-        _ = activateTraversalGrant(to: appDataRoot)
+        let rootGranted = activateTraversalGrant(to: appDataRoot)
 
         let directories = enumerateDirectories(path: appDataRoot)
         guard !directories.isEmpty else {
@@ -870,7 +866,10 @@ enum ContainerStore {
         // The root grant did not cover these records (or was refused). 3105
         // requests a traversal grant for the individual container before
         // giving up on its metadata.
-        for directory in unreadable {
+        // Without the root grant every per-container probe is refused too; a
+        // short attempt keeps the log and the wait bounded.
+        let budget = rootGranted ? unreadable.count : min(unreadable.count, 4)
+        for directory in unreadable.prefix(budget) {
             guard activateTraversalGrant(to: directory),
                   let metadata = readContainerMetadata(containerPath: directory),
                   metadata.bundleID == bundleID else {
