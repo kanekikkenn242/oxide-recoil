@@ -31,24 +31,30 @@ enum PatchRuntime {
             } catch {
                 let detail = (error as? PatchServiceError)?.errorDescription
                     ?? error.localizedDescription
-                log("patch: pairing tunnel unavailable — \(detail)", level: .error)
-                // A pairing file is installed, so the local MCM route is
-                // closed on this iOS build; do not burn seconds on the
-                // hundreds-of-containers scan.
-                throw PatchServiceError.noAccess(detail)
+                log(
+                    "patch: pairing tunnel unavailable — \(detail) (falling back to the local route)",
+                    level: .warning
+                )
             }
             if let tunnel {
-                defer { tunnel.close() }
+                var ready = false
                 do {
                     log("patch: tunnel connected — vending \(target.bundleID)", level: .success)
                     try tunnel.vendContainer(bundleID: target.bundleID)
+                    ready = true
                 } catch {
                     let detail = tunnel.lastError
-                    log("patch: vend container refused — \(detail)", level: .error)
-                    throw PatchServiceError.noAccess("tunnel connected, but vend container failed: \(detail)")
+                    log(
+                        "patch: vend container refused — \(detail) (falling back to the local route)",
+                        level: .error
+                    )
                 }
-                log("patch: backend = pairing/AFC", level: .success)
-                return try body(AirliftPatchFileSystem(tunnel: tunnel))
+                if ready {
+                    defer { tunnel.close() }
+                    log("patch: backend = pairing/AFC", level: .success)
+                    return try body(AirliftPatchFileSystem(tunnel: tunnel))
+                }
+                tunnel.close()
             }
         }
 

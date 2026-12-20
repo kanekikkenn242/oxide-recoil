@@ -139,10 +139,14 @@ enum TunnelConnector {
             level: .info
         )
 
-        // Hosts to dial, in order: remembered, LocalDevVPN peer, Wi-Fi.
+        // Hosts to dial, in order: remembered, LocalDevVPN peer, the tunnel
+        // interface itself (10.7.0.2, where remotepairingd also listens on
+        // newer LocalDevVPN setups), then Wi-Fi.
         var hosts: [String] = []
-        if let cached = cachedHost() { hosts.append(cached) }
-        for host in ["10.7.0.1"] + wifi where !hosts.contains(host) {
+        if let cached = cachedHost(), cached.hasPrefix("10.7.") || cached.hasPrefix("10.0.0.") || wifi.contains(cached) {
+            hosts.append(cached)
+        }
+        for host in ["10.7.0.1"] + vpn + wifi where !hosts.contains(host) {
             hosts.append(host)
         }
 
