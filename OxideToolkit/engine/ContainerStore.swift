@@ -664,7 +664,7 @@ enum ContainerStore {
         var activated = 0
         var readable = 0
         var redirected = 0
-        var seen: [String] = []
+        var foreign: [String] = []
         for (index, candidate) in candidates.enumerated() {
             guard activateEscape(candidate, group: group) else {
                 if index % 50 == 0 {
@@ -693,8 +693,22 @@ enum ContainerStore {
 
             if let identifier = containerIdentifierHint(candidate) {
                 readable += 1
-                if seen.count < 40, !seen.contains(identifier) {
-                    seen.append(identifier)
+                if !identifier.lowercased().hasPrefix("com.apple."),
+                   foreign.count < 160, !foreign.contains(identifier) {
+                    foreign.append(identifier)
+                }
+                // A fully renamed copy has no game token in its bundle id, so
+                // the files it writes are the only proof of what it is. Log
+                // every hit with its identifier to show what was found.
+                if OxideGameLocator.isGameTarget(bundleID) {
+                    let marks = OxideGameLocator.matchedMarkers(containerPath: candidate)
+                    if !marks.isEmpty {
+                        log(
+                            "patch: worse_query game markers at \(candidate)"
+                                + " (identifier \(identifier)): \(marks.joined(separator: ", "))",
+                            level: .warning
+                        )
+                    }
                 }
             }
 
@@ -716,8 +730,11 @@ enum ContainerStore {
                 + " identifiers readable \(readable), resolved elsewhere \(redirected)",
             level: .warning
         )
-        if !seen.isEmpty {
-            log("patch: worse_query containers seen: \(seen.sorted().joined(separator: ", "))")
+        if !foreign.isEmpty {
+            log(
+                "patch: worse_query non-Apple containers seen: "
+                    + foreign.sorted().joined(separator: ", ")
+            )
         }
         if activated == 0 {
             log(
@@ -851,9 +868,19 @@ enum ContainerStore {
                !OxideGameLocator.isOwnIdentifier(metadata.bundleID) {
                 return true
             }
-            // A readable record that names another app is trusted: other
-            // Unity games share the same folder layout, so files are never
-            // used to override it.
+            // A renamed copy can have a bundle id that no longer carries the
+            // game's name or display name. Only files that exist solely in
+            // Oxide's tree are trusted to override a readable record; a
+            // generic Unity folder never is.
+            if OxideGameLocator.isGameTarget(bundleID),
+               OxideGameLocator.hasStrongGameMarkers(containerPath: path) {
+                log(
+                    "patch: worse_query matched \(bundleID) at \(path) by game files"
+                        + " (metadata \(metadata.bundleID))",
+                    level: .warning
+                )
+                return true
+            }
             return false
         }
         // The metadata keys have moved between iOS releases, so the record is

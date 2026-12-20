@@ -46,16 +46,37 @@ enum OxideGameLocator {
     }
 
     /// Files only the game writes inside its own container. Used when the
-    /// container record itself cannot be read.
-    static let markerPaths = [
+    /// container record cannot be read or names a renamed copy.
+    ///
+    /// The strong markers exist only in Oxide's data tree. A Unity addressable
+    /// folder alone is shared by many games, so it never overrides a readable
+    /// record; it only helps a container whose record is unreadable.
+    static let strongMarkerPaths = [
         "Documents/Data/Raw/ios/gameassetbundles/cache_res.fileinfo",
+        "Documents/Data/Raw/ios/gameassetbundles",
+        "Documents/contentcache/Compulsory/ios/fileinfo"
+    ]
+
+    static let markerPaths = strongMarkerPaths + [
         "Documents/contentcache",
         "Documents/com.unity.addressables",
         "Library/Caches/com.unity.addressables"
     ]
 
+    static func matchedMarkers(containerPath: String) -> [String] {
+        markerPaths.filter { relative in
+            FileManager.default.fileExists(
+                atPath: (containerPath as NSString).appendingPathComponent(relative)
+            )
+        }
+    }
+
     static func hasGameMarkers(containerPath: String) -> Bool {
-        markerPaths.contains { relative in
+        !matchedMarkers(containerPath: containerPath).isEmpty
+    }
+
+    static func hasStrongGameMarkers(containerPath: String) -> Bool {
+        strongMarkerPaths.contains { relative in
             FileManager.default.fileExists(
                 atPath: (containerPath as NSString).appendingPathComponent(relative)
             )
