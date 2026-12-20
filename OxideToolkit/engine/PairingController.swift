@@ -498,16 +498,18 @@ final class PairingController: ObservableObject {
 
         queue.async { [weak self] in
             do {
-                let tunnel = try AirliftTunnel()
+                let tunnel = try TunnelConnector.connect(pairingPath: path)
                 defer { tunnel.close() }
-                try tunnel.connect(pairingPath: path)
                 log("pairing: TLS-PSK handshake ok", level: .success)
 
                 // Proven end-to-end only when a container can be vended.
+                try tunnel.vendContainer(bundleID: FreeFireGame.freeFire.rawValue)
+                log("pairing: AFC container vended", level: .success)
+
+                // The container path from InstallationProxy seeds the free
+                // worse_query escape; it is optional.
                 if let container = airlift_find_container(pairingPath: path) {
                     log("pairing: AFC container \(container)", level: .success)
-                    // InstallationProxy reports every installed app, so this
-                    // path is also the seed for the free worse_query escape.
                     ContainerStore.noteContainerPath(
                         container,
                         bundleID: FreeFireGame.freeFire.rawValue

@@ -23,29 +23,30 @@ enum PatchRuntime {
         // containers before giving up. When a pairing file is installed, use
         // the pairing tunnel first and only fall back to the local route when
         // the tunnel cannot connect.
-        if let pairingPath = PairingController.pairingFilePath(),
-           let tunnel = try? AirliftTunnel() {
-            var connected = false
+        if let pairingPath = PairingController.pairingFilePath() {
+            var tunnel: AirliftTunnel?
             do {
                 log("patch: connecting pairing tunnel for \(target.bundleID)", level: .info)
-                try tunnel.connect(pairingPath: pairingPath)
-                log("patch: tunnel connected — vending \(target.bundleID)", level: .success)
-                try tunnel.vendContainer(bundleID: target.bundleID)
-                connected = true
+                tunnel = try TunnelConnector.connect(pairingPath: pairingPath)
             } catch {
-                let detail = error.localizedDescription
-                let hint = (detail.contains("Connection refused") || detail.contains("os error 61"))
-                    ? " LocalDevVPN is not connected. Open LocalDevVPN, turn it on, then tap again."
-                    : ""
-                log("patch: pairing tunnel unavailable — \(detail).\(hint)", level: .warning)
-                tunnel.close()
+                let detail = (error as? PatchServiceError)?.errorDescription
+                    ?? error.localizedDescription
+                log("patch: pairing tunnel unavailable — \(detail)", level: .error)
                 // A pairing file is installed, so the local MCM route is
                 // closed on this iOS build; do not burn seconds on the
                 // hundreds-of-containers scan.
-                throw PatchServiceError.noAccess("Pairing tunnel unreachable: \(detail).\(hint)")
+                throw PatchServiceError.noAccess(detail)
             }
-            if connected {
+            if let tunnel {
                 defer { tunnel.close() }
+                do {
+                    log("patch: tunnel connected — vending \(target.bundleID)", level: .success)
+                    try tunnel.vendContainer(bundleID: target.bundleID)
+                } catch {
+                    let detail = tunnel.lastError
+                    log("patch: vend container refused — \(detail)", level: .error)
+                    throw PatchServiceError.noAccess("tunnel connected, but vend container failed: \(detail)")
+                }
                 log("patch: backend = pairing/AFC", level: .success)
                 return try body(AirliftPatchFileSystem(tunnel: tunnel))
             }
