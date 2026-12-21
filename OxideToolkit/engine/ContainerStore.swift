@@ -633,103 +633,205 @@ enum ContainerStore {
         UserDefaults.standard.set(Date(), forKey: scanKey)
         logEscapeScanWindow(group: group)
 
-        // Containers are numbered by inode on the shared data volume and the
-        // scan can only see up to the cap it is given. Recent iOS numbers the
-        // app containers far above any fixed cap (the group container alone is
-        // at 16M+ on 27.x), so the window around the group container's inode is
-        // walked first and the full range still ends past it.
-        // The filesystem walk (bad_query_list) lists every UUID under the data
-        // root, including containers whose metadata the app cannot read. The
-        // inode window below is only a fallback: it resolves just the handful
-        // of containers that already hold a sandbox token, so it missed the
-        // game when LaunchServices returned nothing.
-        var candidates = enumerateDirectories(path: appDataRoot)
-            .filter { isApplicationContainerPath($0) }
-        if candidates.isEmpty {
-            candidates = scanCandidates(group: group)
-                .filter { isApplicationContainerPath($0) }
-        }
-        guard !candidates.isEmpty else {
-            log("patch: worse_query found no app containers to probe", level: .warning)
-            return nil
-        }
-
-        // Containers are addressed by UUID, and the inode scan is the only
-        // enumeration available before the escape is active. Probe them in
-        // order and stop at the first one that answers for this bundle id.
-        log(
-            "patch: worse_query probing \(candidates.count) app containers, group \(group)",
-            level: .info
-        )
+        // Recent iOS numbers app containers far above the cap of the bounded
+        // bad_query_list walk (1…2M); on 27.x the group container and the
+        // recently installed game sit above 20M. Containers are therefore
+        // collected from every available enumeration and probed in stages:
+        // a root grant lists them all directly, the inode window around the
+        // group container is walked next, then the bounded filesystem walk,
+        // and the rest of the inode range is only scanned if all miss.
         var activated = 0
         var readable = 0
         var redirected = 0
         var foreign: [String] = []
-        for (index, candidate) in candidates.enumerated() {
-            guard activateEscape(candidate, group: group) else {
-                if index % 50 == 0 {
-                    log("patch: worse_query probe \(index)/\(candidates.count) refused", level: .info)
-                }
-                continue
-            }
-            activated += 1
+        var probed = 0
+        var seen: Set<String> = []
+        var found: String?
 
-            // If containermanagerd answers with a different path than the one
-            // the symlink points at, the token belongs to another container
-            // and every read below fails no matter how the match is checked.
-            if let resolved = MCMWorseQueryResolvedPath(candidate) {
-                let canonicalResolved = PatchPath.canonicalContainerPath(resolved)
-                let canonicalCandidate = PatchPath.canonicalContainerPath(candidate)
-                if canonicalResolved != canonicalCandidate {
-                    redirected += 1
-                    if redirected <= 3 {
+        func probe(_ paths: [String], source: String) {
+            guard found == nil else { return }
+            var fresh: [String] = []
+            for path in paths {
+                let canonical = PatchPath.canonicalContainerPath(path)
+                guard isApplicationContainerPath(canonical),
+                      seen.insert(canonical).inserted else { continue }
+                fresh.append(canonical)
+            }
+            guard !fresh.isEmpty else { return }
+            log(
+                "patch: worse_query probing \(fresh.count) app containers (\(source)), group \(group)",
+                level: .info
+            )
+            for (index, candidate) in fresh.enumerated() {
+                probed += 1
+                guard activateEscape(candidate, group: group) else {
+                    if index % 50 == 0 {
                         log(
-                            "patch: worse_query resolved \(canonicalCandidate) as \(canonicalResolved)",
-                            level: .warning
+                            "patch: worse_query probe \(index)/\(fresh.count) refused",
+                            level: .info
                         )
                     }
+                    continue
                 }
-            }
+                activated += 1
 
-            if let identifier = containerIdentifierHint(candidate) {
-                readable += 1
-                if !identifier.lowercased().hasPrefix("com.apple."),
-                   foreign.count < 160, !foreign.contains(identifier) {
-                    foreign.append(identifier)
-                }
-                // A fully renamed copy has no game token in its bundle id, so
-                // the files it writes are the only proof of what it is. Log
-                // every hit with its identifier to show what was found.
-                if OxideGameLocator.isGameTarget(bundleID) {
-                    let marks = OxideGameLocator.matchedMarkers(containerPath: candidate)
-                    if !marks.isEmpty {
-                        log(
-                            "patch: worse_query game markers at \(candidate)"
-                                + " (identifier \(identifier)): \(marks.joined(separator: ", "))",
-                            level: .warning
-                        )
+                // If containermanagerd answers with a different path than the
+                // one the symlink points at, the token belongs to another
+                // container and every read below fails no matter how the match
+                // is checked.
+                if let resolved = MCMWorseQueryResolvedPath(candidate) {
+                    let canonicalResolved = PatchPath.canonicalContainerPath(resolved)
+                    if canonicalResolved != candidate {
+                        redirected += 1
+                        if redirected <= 3 {
+                            log(
+                                "patch: worse_query resolved \(candidate) as \(canonicalResolved)",
+                                level: .warning
+                            )
+                        }
                     }
                 }
-            }
 
-            if containerBelongsTo(candidate, bundleID: bundleID) {
-                rememberEscapeContainer(candidate, bundleID: bundleID)
-                let identifier = containerIdentifierHint(candidate) ?? bundleID
+                if let identifier = containerIdentifierHint(candidate) {
+                    readable += 1
+                    if !identifier.lowercased().hasPrefix("com.apple."),
+                       foreign.count < 160, !foreign.contains(identifier) {
+                        foreign.append(identifier)
+                    }
+                    // A fully renamed copy has no game token in its bundle id,
+                    // so the files it writes are the only proof of what it is.
+                    // Log every hit with its identifier to show what was found.
+                    if OxideGameLocator.isGameTarget(bundleID) {
+                        let marks = OxideGameLocator.matchedMarkers(containerPath: candidate)
+                        if !marks.isEmpty {
+                            log(
+                                "patch: worse_query game markers at \(candidate)"
+                                    + " (identifier \(identifier)): \(marks.joined(separator: ", "))",
+                                level: .warning
+                            )
+                        }
+                    }
+                }
+
+                if containerBelongsTo(candidate, bundleID: bundleID) {
+                    rememberEscapeContainer(candidate, bundleID: bundleID)
+                    let identifier = containerIdentifierHint(candidate) ?? bundleID
+                    log(
+                        "patch: worse_query matched \(bundleID) at \(candidate) (identifier \(identifier))",
+                        level: .success
+                    )
+                    found = candidate
+                    return
+                }
+                MCMWorseQueryRelease(candidate)
+            }
+        }
+
+        // A token for the app-data root itself lists every container with one
+        // directory read, including the high-inode containers the capped
+        // filesystem walk never reaches. The matching container is then
+        // activated on its own so its files are writable.
+        var rootContainers: [String] = []
+        if activateEscape(appDataRoot, group: group) {
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: appDataRoot)) ?? []
+            rootContainers = names
+                .map { (appDataRoot as NSString).appendingPathComponent($0) }
+                .filter { isApplicationContainerPath($0) }
+            if rootContainers.isEmpty {
                 log(
-                    "patch: worse_query matched \(bundleID) at \(candidate) (identifier \(identifier))",
+                    "patch: worse_query root grant active but \(appDataRoot) listed no containers",
+                    level: .warning
+                )
+                MCMWorseQueryRelease(appDataRoot)
+            } else {
+                log(
+                    "patch: worse_query root grant listed \(rootContainers.count) app containers",
                     level: .success
                 )
-                return PatchPath.canonicalContainerPath(candidate)
+                // A directory extension covers its subtree, so metadata and
+                // game files may already be readable before any container
+                // token is minted. Matching here avoids one token per app.
+                for candidate in rootContainers {
+                    guard containerBelongsTo(candidate, bundleID: bundleID) else { continue }
+                    guard activateEscape(candidate, group: group) else { continue }
+                    guard containerBelongsTo(candidate, bundleID: bundleID) else {
+                        MCMWorseQueryRelease(candidate)
+                        continue
+                    }
+                    rememberEscapeContainer(candidate, bundleID: bundleID)
+                    let identifier = containerIdentifierHint(candidate) ?? bundleID
+                    log(
+                        "patch: worse_query matched \(bundleID) at \(candidate)"
+                            + " (identifier \(identifier), root listing)",
+                        level: .success
+                    )
+                    return PatchPath.canonicalContainerPath(candidate)
+                }
             }
-            MCMWorseQueryRelease(candidate)
+        }
+        probe(rootContainers, source: "root listing")
+        if let found { return found }
+
+        // The root listing above can be refused on its own. Fall back to the
+        // inode window around the group container first, then the bounded
+        // filesystem walk, and only then to the remaining inode ranges.
+        let groupInode = groupContainerInode(group: group)
+        if rootContainers.isEmpty {
+            if let groupInode, groupInode > 1 {
+                let lower = max(1, groupInode - escapeScanWindow)
+                let upper = groupInode + escapeScanWindow
+                probe(
+                    MCMScanAppContainersRange(group, lower, upper),
+                    source: "inode window \(lower)…\(upper)"
+                )
+            }
+            probe(enumerateDirectories(path: appDataRoot), source: "filesystem walk")
+            if let found { return found }
+        }
+
+        // A non-empty root listing already enumerated the whole data root, so
+        // the remaining inode ranges only matter when that listing failed.
+        if found == nil, rootContainers.isEmpty {
+            let cap = escapeScanInodeCap(group: group)
+            if let groupInode, groupInode > 1 {
+                let lower = max(1, groupInode - escapeScanWindow)
+                let upper = groupInode + escapeScanWindow
+                if lower > 1 {
+                    log("patch: worse_query scanning remaining inodes 1…\(lower - 1)", level: .info)
+                    probe(
+                        MCMScanAppContainersRange(group, 1, lower - 1),
+                        source: "fallback inode range"
+                    )
+                }
+                if found == nil, upper < cap {
+                    log(
+                        "patch: worse_query scanning remaining inodes \(upper + 1)…\(cap)",
+                        level: .info
+                    )
+                    probe(
+                        MCMScanAppContainersRange(group, upper + 1, cap),
+                        source: "fallback inode range"
+                    )
+                }
+            } else {
+                log("patch: worse_query scanning full inode range 1…\(cap)", level: .info)
+                probe(
+                    MCMScanAppContainersRange(group, 1, cap),
+                    source: "full inode range"
+                )
+            }
+            if let found { return found }
         }
 
         MCMWorseQueryReleaseAll()
         log(
-            "patch: worse_query probed \(candidates.count): activated \(activated),"
+            "patch: worse_query probed \(probed): activated \(activated),"
                 + " identifiers readable \(readable), resolved elsewhere \(redirected)",
             level: .warning
         )
+        if probed == 0 {
+            log("patch: worse_query found no app containers to probe", level: .warning)
+        }
         if !foreign.isEmpty {
             log(
                 "patch: worse_query non-Apple containers seen: "
@@ -796,25 +898,6 @@ enum ContainerStore {
             return escapeScanInodeBase
         }
         return max(escapeScanInodeBase, inode + escapeScanInodeBase)
-    }
-
-    private static func scanCandidates(group: String) -> [String] {
-        var candidates: [String] = []
-        var seen: Set<String> = []
-        func collect(_ paths: [String]) {
-            for path in paths where seen.insert(path).inserted {
-                candidates.append(path)
-            }
-        }
-
-        if let inode = groupContainerInode(group: group), inode > 1 {
-            let lower = max(1, inode - escapeScanWindow)
-            collect(MCMScanAppContainersRange(group, lower, inode + escapeScanWindow))
-        }
-        if candidates.isEmpty {
-            collect(MCMScanAppContainersRange(group, 1, escapeScanInodeCap(group: group)))
-        }
-        return candidates
     }
 
     /// The inode window is the only lever when the escape finds nothing, so
