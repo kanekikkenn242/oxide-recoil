@@ -98,6 +98,8 @@ enum OxideRecoilPatch {
             "Data/Raw/aa/iOS/\(descriptor.fileName)",
             "Documents/com.unity.addressables/aa/iOS/\(descriptor.fileName)",
             "Documents/com.unity.addressables/\(descriptor.fileName)",
+            "Documents/bundle-staging/aa/iOS/\(descriptor.fileName)",
+            "Documents/bundle-staging/\(descriptor.fileName)",
             "Library/Caches/com.unity.addressables/aa/iOS/\(descriptor.fileName)",
             "Library/Caches/com.unity.addressables/\(descriptor.fileName)",
             "Library/Caches/\(bundleID)/\(descriptor.fileName)"
@@ -129,18 +131,44 @@ enum OxideRecoilPatch {
             }
         }
 
-        for root in [
+        // Addressables keeps downloaded bundles in its persistent catalog
+        // folder on iOS; the game also stages downloads in bundle-staging.
+        // A bounded walk finds them even when the directory layout or the
+        // filename's digest differs from the shipped candidate paths.
+        let roots = [
             "Documents/com.unity.addressables",
+            "Documents/bundle-staging",
             "Library/Caches/com.unity.addressables",
-            "Library/Caches/\(bundleID)"
-        ] {
+            "Library/Caches/\(bundleID)",
+            "Documents/contentcache"
+        ]
+        var budget = 4_000
+        for root in roots where budget > 0 {
             for path in search(
                 fileSystem: fileSystem,
                 directory: root,
                 prefix: descriptor.filePrefix,
-                depth: 0
+                depth: 0,
+                maxDepth: 7,
+                budget: &budget
             ) {
                 add(path)
+            }
+        }
+        if found.isEmpty {
+            // Unknown layouts still get a bounded pass over the two container
+            // trees rather than leaving a downloaded bundle unseen.
+            for root in ["Documents", "Library/Caches"] where budget > 0 {
+                for path in search(
+                    fileSystem: fileSystem,
+                    directory: root,
+                    prefix: descriptor.filePrefix,
+                    depth: 0,
+                    maxDepth: 7,
+                    budget: &budget
+                ) {
+                    add(path)
+                }
             }
         }
         return found
@@ -150,9 +178,12 @@ enum OxideRecoilPatch {
         fileSystem: PatchFileSystem,
         directory: String,
         prefix: String,
-        depth: Int
+        depth: Int,
+        maxDepth: Int,
+        budget: inout Int
     ) -> [String] {
-        guard depth <= 5 else { return [] }
+        guard depth <= maxDepth, budget > 0 else { return [] }
+        budget -= 1
         let entries = fileSystem.entries(in: directory)
         var result: [String] = []
         for entry in entries {
@@ -162,7 +193,9 @@ enum OxideRecoilPatch {
                     fileSystem: fileSystem,
                     directory: path,
                     prefix: prefix,
-                    depth: depth + 1
+                    depth: depth + 1,
+                    maxDepth: maxDepth,
+                    budget: &budget
                 ))
             } else if entry.name.hasPrefix(prefix) && entry.name.hasSuffix(".bundle") {
                 result.append(path)
@@ -186,6 +219,10 @@ enum OxideRecoilPatch {
         guard !targets.isEmpty else {
             throw PatchServiceError.targetMissing(descriptor.fileName)
         }
+        log(
+            "patch: \(descriptor.productID) targets: \(targets.joined(separator: ", "))",
+            level: .info
+        )
 
         var applied: [String] = []
         for path in targets {

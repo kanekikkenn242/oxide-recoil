@@ -21,9 +21,71 @@ enum ContainerStore {
         return "\nContainer check: \(failure)"
     }
 
+    private final class ContainerResolveState {
+        var done = false
+        var result: String?
+    }
+
+    private static let containerResolveCondition = NSCondition()
+    private static var containerResolvesInFlight: [String: ContainerResolveState] = [:]
+
     static func resolveAppContainerPath(bundleID: String) -> String? {
         guard (try? PatchPath.safeRelative(bundleID)) == bundleID else {
             return nil
+        }
+
+        containerResolveCondition.lock()
+        if let state = containerResolvesInFlight[bundleID] {
+            while !state.done {
+                containerResolveCondition.wait()
+            }
+            containerResolveCondition.unlock()
+            return state.result
+        }
+        let state = ContainerResolveState()
+        containerResolvesInFlight[bundleID] = state
+        containerResolveCondition.unlock()
+
+        let result = resolveAppContainerPathUncached(bundleID: bundleID)
+
+        containerResolveCondition.lock()
+        state.result = result
+        state.done = true
+        containerResolvesInFlight.removeValue(forKey: bundleID)
+        containerResolveCondition.broadcast()
+        containerResolveCondition.unlock()
+        return result
+    }
+
+    /// A container found earlier by the escape scan or reported by the
+    /// pairing tunnel only needs one activate call to revalidate. Checking
+    /// it before the metadata/inode scans keeps status refreshes instant.
+    private static func resolveKnownEscapeContainer(bundleID: String) -> String? {
+        guard let group = MCMAppGroupIdentifier() else { return nil }
+        var candidates: [String] = []
+        if let cached = cachedEscapeContainer(bundleID: bundleID) {
+            candidates.append(cached)
+        }
+        if let hint = knownContainerHint(bundleID: bundleID),
+           !candidates.contains(hint) {
+            candidates.append(hint)
+        }
+        for candidate in candidates {
+            guard activateEscape(candidate, group: group) else { continue }
+            guard containerBelongsTo(candidate, bundleID: bundleID) else { continue }
+            rememberEscapeContainer(candidate, bundleID: bundleID)
+            log("patch: worse_query reused container \(candidate)")
+            return PatchPath.canonicalContainerPath(candidate)
+        }
+        return nil
+    }
+
+    private static func resolveAppContainerPathUncached(bundleID: String) -> String? {
+        // A cached escape container is tried before the metadata scan so a
+        // known game container does not repeat the slow inode enumeration.
+        if let known = resolveKnownEscapeContainer(bundleID: bundleID) {
+            lastMCMFailure = nil
+            return known
         }
 
         var lookupError: NSString?
@@ -195,12 +257,15 @@ enum ContainerStore {
         for relative in [
             "",
             "Documents",
+            "Documents/com.unity.addressables",
             "Documents/Data",
             "Documents/Data/Raw",
             "Documents/Data/Raw/ios",
             "Documents/Data/Raw/ios/gameassetbundles",
             "Library",
+            "Library/com.unity.addressables",
             "Library/Caches",
+            "Library/Caches/com.unity.addressables",
             "Library/Application Support"
         ] {
             guard let note = listing(relative) else { continue }
@@ -225,8 +290,12 @@ enum ContainerStore {
         let fileManager = FileManager.default
         // The shipped package leaf is `assetindexer.tdn~2F53YNFWXQZyPdFl8HWBBwtXk~3D`,
         // but the hot-update copy carries its own token, so both the logical
-        // name and the shipped token are searched for.
-        let needles = ["assetindexer", "53ynfw", "raw.tmp"]
+        // name and the shipped token are searched for. The patched bundles
+        // are included so their real location is visible in the log.
+        let needles = [
+            "assetindexer", "53ynfw", "raw.tmp",
+            "data-weapons-configs", "data-core-local"
+        ]
         let maxDepth = 8
         let maxDirectories = 4_000
 
@@ -343,6 +412,22 @@ enum ContainerStore {
             "Documents/ScreenShotAvatar"
         ] {
             if let note = describeSizes(relative) { notes.append(note) }
+        }
+
+        // Addressables downloads and the game's staging tree are the other
+        // places a remote weapon bundle can live; list their first level and
+        // the platform folder so a later log says where the target sits.
+        for relative in [
+            "Documents/com.unity.addressables",
+            "Documents/com.unity.addressables/aa",
+            "Documents/com.unity.addressables/aa/iOS",
+            "Documents/bundle-staging",
+            "Documents/bundle-staging/aa",
+            "Documents/bundle-staging/aa/iOS",
+            "Library/Caches/com.unity.addressables",
+            "Library/com.unity.addressables"
+        ] {
+            if let note = describeSizes(relative, limit: 20) { notes.append(note) }
         }
 
         // The avatar directory decides whether the patched asset is the one the
@@ -582,11 +667,15 @@ enum ContainerStore {
     /// container inode is already 16M, so every third-party app sits above it.
     static let escapeScanInodeBase: Int64 = 2_000_000
     /// Inodes walked on each side of the group container inode first; a miss
-    /// falls back to the full range anchored to that same inode.
-    static let escapeScanWindow: Int64 = 1_000_000
+    /// falls back to the full range anchored to that same inode. The game
+    /// container can sit just outside a 1M window on iOS 27.
+    static let escapeScanWindow: Int64 = 2_000_000
     /// A failed scan costs seconds; status refreshes call this repeatedly, so
     /// a miss backs off instead of stalling every refresh and the tunnel.
     static let escapeScanRetryInterval: TimeInterval = 20
+
+    private static let escapeScanCondition = NSCondition()
+    private static var escapeScansInFlight: Set<String> = []
 
     static func resolveByAppGroupEscape(bundleID: String) -> String? {
         guard let group = MCMAppGroupIdentifier() else {
@@ -594,6 +683,26 @@ enum ContainerStore {
             return nil
         }
 
+        escapeScanCondition.lock()
+        while escapeScansInFlight.contains(bundleID) {
+            escapeScanCondition.wait()
+        }
+        escapeScansInFlight.insert(bundleID)
+        escapeScanCondition.unlock()
+        defer {
+            escapeScanCondition.lock()
+            escapeScansInFlight.remove(bundleID)
+            escapeScanCondition.broadcast()
+            escapeScanCondition.unlock()
+        }
+
+        return resolveByAppGroupEscapeLocked(bundleID: bundleID, group: group)
+    }
+
+    private static func resolveByAppGroupEscapeLocked(
+        bundleID: String,
+        group: String
+    ) -> String? {
         if let cached = cachedEscapeContainer(bundleID: bundleID),
            activateEscape(cached, group: group),
            containerBelongsTo(cached, bundleID: bundleID) {
@@ -630,7 +739,6 @@ enum ContainerStore {
                 return nil
             }
         }
-        UserDefaults.standard.set(Date(), forKey: scanKey)
         logEscapeScanWindow(group: group)
 
         // Recent iOS numbers app containers far above the cap of the bounded
@@ -846,6 +954,10 @@ enum ContainerStore {
             )
         }
         log("patch: worse_query escaped but found no \(bundleID) container", level: .warning)
+        // Record the miss when the scan ends, not when it starts: the walk can
+        // outlast the retry interval and would otherwise trigger another scan
+        // immediately on the next status refresh.
+        UserDefaults.standard.set(Date(), forKey: scanKey)
         return nil
     }
 
@@ -930,10 +1042,13 @@ enum ContainerStore {
         return activated
     }
 
+    /// Returns the remembered path without checking the file system: a fresh
+    /// process cannot stat another app's container until `worse_query`
+    /// activates it, and the caller validates every candidate with an
+    /// activate + ownership check before trusting it.
     private static func cachedEscapeContainer(bundleID: String) -> String? {
         guard let value = UserDefaults.standard.string(forKey: escapeCachePrefix + bundleID),
-              isApplicationContainerPath(value),
-              FileManager.default.fileExists(atPath: value) else {
+              isApplicationContainerPath(value) else {
             return nil
         }
         return value
@@ -1003,7 +1118,30 @@ enum ContainerStore {
         ) == bundleID
     }
 
+    private static let metadataScanLock = NSLock()
+    private static var metadataScanMisses: [String: Date] = [:]
+
     static func resolveByMetadataScan(bundleID: String) -> String? {
+        metadataScanLock.lock()
+        let missedAt = metadataScanMisses[bundleID]
+        metadataScanLock.unlock()
+        if let missedAt,
+           Date().timeIntervalSince(missedAt) < escapeScanRetryInterval {
+            return nil
+        }
+        if let found = resolveByMetadataScanOnce(bundleID: bundleID) {
+            metadataScanLock.lock()
+            metadataScanMisses.removeValue(forKey: bundleID)
+            metadataScanLock.unlock()
+            return found
+        }
+        metadataScanLock.lock()
+        metadataScanMisses[bundleID] = Date()
+        metadataScanLock.unlock()
+        return nil
+    }
+
+    private static func resolveByMetadataScanOnce(bundleID: String) -> String? {
         // Raw metadata reads do not need kernel r/w: one traversal grant is
         // enough, and when the grant is denied the scan simply finds nothing.
         // Do not gate this on KernelExploit.hasSandboxAccess() — on iOS 26/27
